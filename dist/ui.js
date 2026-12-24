@@ -1,251 +1,278 @@
+// Panneau Studio des documents : indexer un fichier, puis retrouver les
+// passages qui répondent à une question. Le morph ne rédige pas de réponse, il
+// montre les passages et leur source.
 (function () {
   "use strict";
 
-  const CSS = `
-:host { display: block; width: 100%; color: var(--text, #e8edf5); font-family: inherit; box-sizing: border-box; }
-* { box-sizing: border-box; }
-.panel-container { width: 100%; max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-.header-card {
-  display: flex; align-items: center; justify-content: space-between; padding: 16px 20px;
-  background: var(--surface, rgba(255, 255, 255, 0.035)); border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius, 12px);
-}
-.title-wrap { display: flex; align-items: center; gap: 12px; }
-.icon-box {
-  width: 40px; height: 40px; border-radius: 10px; background: rgba(var(--accent-rgb, 110, 168, 254), 0.15);
-  color: var(--accent, #6ea8fe); display: grid; place-items: center; font-size: 20px;
-}
-.title { font-size: 16px; font-weight: 700; color: var(--text, #e8edf5); }
-.subtitle { font-size: 12px; color: var(--text-faint, #96a3b8); margin-top: 2px; }
-.badge {
-  display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 99px; font-size: 11px;
-  font-weight: 600; background: rgba(101, 211, 145, 0.12); color: #65d391; border: 1px solid rgba(101, 211, 145, 0.25);
-}
-.field-card {
-  display: flex; flex-direction: column; gap: 10px; background: var(--surface, rgba(255, 255, 255, 0.035));
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.1)); border-radius: var(--radius, 12px); padding: 16px;
-}
-.label { font-size: 11px; font-weight: 700; color: var(--text-dim, #94a3b8); text-transform: uppercase; letter-spacing: 0.06em; }
-.textarea, .input {
-  width: 100%; border: 1px solid var(--border, rgba(255, 255, 255, 0.14)); border-radius: var(--radius-sm, 8px);
-  background: var(--bg, rgba(0, 0, 0, 0.25)); color: inherit; padding: 10px 12px; font: inherit; font-size: 13px; outline: none;
-}
-.textarea { min-height: 80px; }
-.row { display: flex; gap: 10px; align-items: flex-end; }
-.row .input { flex: 1; }
-.btn-primary {
-  padding: 12px; background: var(--accent, #6ea8fe); color: #0b101b; border: none;
-  border-radius: var(--radius-sm, 8px); font-weight: 700; font-size: 14px; cursor: pointer; white-space: nowrap;
-}
-.btn-primary.full { width: 100%; }
-.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-secondary {
-  padding: 10px 14px; background: transparent; color: var(--text-dim, #94a3b8);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.14)); border-radius: var(--radius-sm, 8px);
-  font-size: 12px; cursor: pointer;
-}
-.error-card {
-  padding: 14px 16px; background: rgba(240, 100, 100, 0.08); border: 1px solid rgba(240, 100, 100, 0.25);
-  border-radius: var(--radius, 12px); color: #f08a8a; font-size: 13px; line-height: 1.5;
-}
-.note-card {
-  padding: 14px 16px; background: var(--surface, rgba(255, 255, 255, 0.035)); border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius, 12px); color: var(--text-faint, #96a3b8); font-size: 13px; line-height: 1.5;
-}
-.citation {
-  padding: 12px 14px; background: var(--bg, rgba(0, 0, 0, 0.2)); border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-sm, 8px); font-size: 13px; line-height: 1.5;
-}
-.citation-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim, #94a3b8); margin-bottom: 6px; }
-.status-line { font-size: 12px; color: var(--text-faint, #96a3b8); }
-.sources { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
-.source-item { font-size: 12px; color: var(--text-dim, #94a3b8); }
-`;
+  // ── Le gabarit du panneau ─────────────────────────────────────────────────
+  // Rendu dans le document, avec les seules classes de l'application : le
+  // thème clair ou sombre s'applique sans rien recopier. Le texte passe par
+  // `textContent`, jamais par du HTML assemblé.
+
+  /** Les propriétés de style se posent une à une, jamais par l'attribut
+   *  `style` : la politique de sécurité de l'application peut le bloquer. */
+  function poser(noeud, styles) {
+    for (const [cle, valeur] of Object.entries(styles || {})) noeud.style[cle] = valeur;
+    return noeud;
+  }
+
+  function el(balise, attributs, enfants, styles) {
+    const noeud = document.createElement(balise);
+    for (const [cle, valeur] of Object.entries(attributs || {})) {
+      if (valeur === false || valeur == null) continue;
+      noeud.setAttribute(cle, valeur === true ? "" : String(valeur));
+    }
+    noeud.append(...(enfants || []));
+    return poser(noeud, styles);
+  }
+
+  function pont() {
+    return window.locaryn || window.LocarynPluginAPI || null;
+  }
+
+  function texteErreur(e) {
+    return String((e && e.message) || e)
+      .replace(/^Error:\s*/, "")
+      .replace(/^JSON-RPC error: code=-?\d+, message=/, "");
+  }
+
+  /** Appeler un outil du morph ; sa réponse arrive en texte JSON. */
+  async function appeler(outil, entree) {
+    const api = pont();
+    if (!api || !api.invokeExtensionTool) {
+      throw new Error("L'application ne répond pas à ce panneau. Rouvrez le Studio.");
+    }
+    const brut = await api.invokeExtensionTool(outil, entree || {});
+    if (typeof brut !== "string") return brut;
+    try {
+      return JSON.parse(brut);
+    } catch (_) {
+      // Un outil peut aussi rendre un message en clair : c'est lui qu'on montre.
+      throw new Error(brut || "Réponse vide.");
+    }
+  }
+
+  function bloc(titre, enfants) {
+    const tete = titre ? [el("h3", { class: "locaryn-gen-label" }, [titre], { margin: "0" })] : [];
+    return el("section", { class: "locaryn-gen-block" }, [...tete, ...enfants]);
+  }
+
+  function indication(texte) {
+    return el("p", { class: "locaryn-field-hint" }, texte ? [texte] : []);
+  }
+
+  function champ(libelle, controle, aide) {
+    const enfants = [el("label", { class: "locaryn-field-label", for: controle.id }, [libelle]), controle];
+    if (aide) enfants.push(indication(aide));
+    return el("div", { class: "locaryn-field" }, enfants, { minWidth: "0" });
+  }
+
+  function bouton(texte, genre, action) {
+    const b = el("button", { type: "button", class: genre === "principal" ? "locaryn-btn-primary" : "locaryn-btn-ghost" }, [texte], {
+      minHeight: "40px",
+    });
+    b.addEventListener("click", action);
+    return b;
+  }
+
+  /** Deux colonnes dès que la place mesurée le permet, une seule sinon. */
+  function colonnes(gauche, droite, seuil, largeurMax) {
+    const grille = el("div", {}, [gauche, droite], {
+      display: "grid",
+      alignItems: "start",
+      gap: "16px",
+      width: "100%",
+      maxWidth: largeurMax || "none",
+      gridTemplateColumns: "minmax(0,1fr)",
+    });
+    new ResizeObserver(() => {
+      const voulu = grille.getBoundingClientRect().width >= seuil ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)";
+      if (grille.style.gridTemplateColumns !== voulu) grille.style.gridTemplateColumns = voulu;
+    }).observe(grille);
+    return grille;
+  }
+
+  function pile(enfants) {
+    return el("div", {}, enfants, { display: "flex", flexDirection: "column", gap: "16px", minWidth: "0" });
+  }
+
+  /** La zone de résultat : vide, en cours, en erreur ou remplie. */
+  function zoneResultat(titre, vide) {
+    const contenu = el("div", { "aria-live": "polite" }, [], { display: "flex", flexDirection: "column", gap: "12px", minWidth: "0" });
+    const noeud = bloc(titre, [contenu]);
+    let horloge = 0;
+    const montrer = (enfants) => {
+      clearInterval(horloge);
+      contenu.replaceChildren(...enfants);
+    };
+    const zone = {
+      noeud: noeud,
+      vider: () => montrer([indication(vide)]),
+      erreur: (e) => montrer([el("div", { class: "locaryn-gen-error", role: "alert" }, [texteErreur(e)], { overflowWrap: "anywhere" })]),
+      remplir: montrer,
+      /** L'attente dit depuis combien de temps : un moteur local peut être lent. */
+      attendre: (texte) => {
+        const depart = Date.now();
+        const secondes = el("span", { "aria-hidden": "true" });
+        montrer([el("p", { class: "locaryn-field-hint", role: "status" }, [texte, secondes])]);
+        horloge = setInterval(() => {
+          if (!secondes.isConnected) return clearInterval(horloge);
+          secondes.textContent = " " + Math.floor((Date.now() - depart) / 1000) + " s";
+        }, 1000);
+      },
+    };
+    zone.vider();
+    return zone;
+  }
+
+  /** Un bouton qui lance un travail : désactivé tant qu'il manque une saisie,
+   *  et pendant le travail. L'échec s'affiche dans la zone de résultat. */
+  function lancer(b, zone, attente, pret, travail) {
+    let occupe = false;
+    const libelle = b.textContent;
+    const actualiser = () => {
+      b.disabled = occupe || !pret();
+      b.textContent = occupe ? attente : libelle;
+    };
+    b.addEventListener("click", async () => {
+      if (occupe || !pret()) return;
+      occupe = true;
+      actualiser();
+      zone.attendre(attente);
+      try {
+        zone.remplir(await travail());
+      } catch (e) {
+        console.warn("[panneau]", e);
+        zone.erreur(e);
+      } finally {
+        occupe = false;
+        actualiser();
+      }
+    });
+    actualiser();
+    return actualiser;
+  }
+
+  function texteRendu(texte) {
+    return el("div", {}, [texte], { whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: "1.6", fontSize: "var(--text-base)" });
+  }
+
+  /** Un chemin de fichier : saisi, ou choisi si l'application le propose. */
+  function champFichier(id, libelle, exemple, extensions, change) {
+    const saisie = el("input", { class: "locaryn-input", id: id, type: "text", placeholder: exemple, spellcheck: "false" }, [], { minWidth: "0" });
+    saisie.addEventListener("input", change);
+    const ligne = el("div", { class: "locaryn-field-row" }, [saisie]);
+    const api = pont();
+    if (api && api.files && typeof api.files.pick === "function") {
+      ligne.append(
+        bouton("Choisir…", "discret", async () => {
+          try {
+            const chemin = await api.files.pick({ label: libelle, extensions: extensions });
+            if (!chemin) return;
+            saisie.value = chemin;
+            change();
+          } catch (e) {
+            console.warn("[panneau] choix du fichier :", e);
+            if (api.ui && api.ui.showToast) api.ui.showToast("Choix du fichier impossible : " + texteErreur(e), "error");
+          }
+        }),
+      );
+    }
+    const champComplet = el("div", { class: "locaryn-field" }, [el("label", { class: "locaryn-field-label", for: id }, [libelle]), ligne], { minWidth: "0" });
+    return { noeud: champComplet, saisie: saisie };
+  }
+
+  // ── Documents ─────────────────────────────────────────────────────────────
+  const TEXTES = ["md", "txt", "csv", "json", "html", "rst", "log"];
 
   class LocarynRagQaPanel extends HTMLElement {
-    constructor() {
-      super();
-      this.attachShadow({ mode: "open" });
-      this.query = "";
-      this.filePath = "";
-      this.isSearching = false;
-      this.isIndexing = false;
-      this.result = null;
-      this.searchError = null;
-      this.indexError = null;
-      this.indexNotice = null;
-      this.status = null;
-    }
-
     connectedCallback() {
-      this.render();
-      void this.refreshStatus();
+      if (this.firstChild) return;
+      this.style.display = "block";
+      this.etat = el("div", { "aria-live": "polite" }, [indication("Lecture de l'index…")], { display: "flex", flexDirection: "column", gap: "4px" });
+      const retour = el("div", { "aria-live": "polite" }, [indication("Le texte est découpé en passages, gardés sur cette machine.")]);
+      const zone = zoneResultat("Passages retrouvés", "Les passages les plus proches de la question s'afficheront ici, avec leur source.");
+      const questionPrete = () => question.value.trim() !== "";
+
+      // Indexer
+      let occupe = false;
+      const indexer = bouton("Indexer", "discret", async () => {
+        const chemin = fichier.saisie.value.trim();
+        if (!chemin || occupe) return;
+        occupe = true;
+        majIndex();
+        retour.replaceChildren(indication("Indexation en cours…"));
+        try {
+          const r = await appeler("index_document", { file_path: chemin });
+          fichier.saisie.value = "";
+          retour.replaceChildren(indication(r.source + " : " + r.chunks_indexed + " passages indexés, " + r.total_chunks + " au total."));
+          await this.lireEtat();
+        } catch (e) {
+          console.warn("[documents] indexation :", e);
+          retour.replaceChildren(el("div", { class: "locaryn-gen-error", role: "alert" }, [texteErreur(e)], { overflowWrap: "anywhere" }));
+        } finally {
+          occupe = false;
+          majIndex();
+        }
+      });
+      const majIndex = () => {
+        indexer.disabled = occupe || !fichier.saisie.value.trim();
+        indexer.textContent = occupe ? "Indexation…" : "Indexer";
+      };
+      const fichier = champFichier("rag-fichier", "Fichier à indexer", "D:\\Documents\\contrat.md", TEXTES, majIndex);
+      majIndex();
+
+      // Chercher
+      const question = el("textarea", {
+        class: "locaryn-textarea",
+        id: "rag-question",
+        rows: 4,
+        placeholder: "Quelles sont les conditions d'annulation du contrat ?",
+      });
+      const chercher = bouton("Chercher dans les documents", "principal", () => {});
+      const majQuestion = lancer(chercher, zone, "Recherche en cours…", questionPrete, async () => {
+        if (this.passages === 0) throw new Error("Aucun document n'est indexé : choisissez d'abord un fichier à indexer.");
+        const r = await appeler("answer_question", { query: question.value });
+        const passages = (r && r.citations) || [];
+        if (!passages.length) return [indication((r && r.note) || "Aucun passage proche de cette question.")];
+        return [
+          indication(r.note || "Les passages les plus proches de la question."),
+          ...passages.map((c) =>
+            el(
+              "article",
+              {},
+              [
+                el("div", { class: "locaryn-field-hint" }, [c.file_path + " · proximité " + Number(c.score).toFixed(2)], { overflowWrap: "anywhere" }),
+                texteRendu(c.snippet),
+              ],
+              { borderTop: "1px solid var(--border)", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "4px" },
+            ),
+          ),
+        ];
+      });
+      question.addEventListener("input", majQuestion);
+
+      const gauche = pile([
+        bloc("Documents indexés", [this.etat, fichier.noeud, el("div", { class: "locaryn-field-actions" }, [indexer]), retour]),
+        bloc("", [champ("Question sur vos documents", question), el("div", { class: "locaryn-field-actions" }, [chercher])]),
+      ]);
+      this.append(colonnes(gauche, zone.noeud, 860, "1280px"));
+      void this.lireEtat();
     }
 
-    bridge() {
-      return window.locaryn || window.LocarynPluginAPI || null;
-    }
-
-    async call(tool, args) {
-      const bridge = this.bridge();
-      if (!bridge || !bridge.invokeExtensionTool) {
-        throw new Error("Le pont d'extension n'est pas disponible dans ce contexte.");
-      }
-      const res = await bridge.invokeExtensionTool(tool, args);
-      return typeof res === "string" ? JSON.parse(res) : res;
-    }
-
-    async refreshStatus() {
+    async lireEtat() {
       try {
-        this.status = await this.call("rag_status", {});
-      } catch (err) {
-        this.status = null;
-      } finally {
-        this.render();
+        const r = await appeler("rag_status");
+        const sources = r.sources || [];
+        this.passages = r.chunks;
+        this.etat.replaceChildren(
+          indication(r.chunks > 0 ? r.chunks + " passages, modèle « " + r.embed_model + " »" : "Aucun document indexé pour le moment."),
+          ...sources.map((s) => el("div", { class: "locaryn-field-hint" }, [s], { overflowWrap: "anywhere" })),
+        );
+      } catch (e) {
+        console.warn("[documents] état :", e);
+        this.etat.replaceChildren(el("div", { class: "locaryn-gen-error", role: "alert" }, ["Index illisible : " + texteErreur(e)], { overflowWrap: "anywhere" }));
       }
-    }
-
-    async indexer() {
-      if (!this.filePath.trim() || this.isIndexing) return;
-      this.isIndexing = true;
-      this.indexError = null;
-      this.indexNotice = null;
-      this.render();
-      try {
-        const res = await this.call("index_document", { file_path: this.filePath.trim() });
-        this.indexNotice = `${res.chunks_indexed} morceau(x) indexé(s) depuis ${res.source} (${res.total_chunks} au total dans l'index).`;
-        this.filePath = "";
-        await this.refreshStatus();
-      } catch (err) {
-        this.indexError = err && err.message ? err.message : String(err);
-      } finally {
-        this.isIndexing = false;
-        this.render();
-      }
-    }
-
-    async search() {
-      if (!this.query.trim() || this.isSearching) return;
-      this.isSearching = true;
-      this.searchError = null;
-      this.result = null;
-      this.render();
-      try {
-        this.result = await this.call("answer_question", { query: this.query });
-      } catch (err) {
-        this.searchError = err && err.message ? err.message : String(err);
-      } finally {
-        this.isSearching = false;
-        this.render();
-      }
-    }
-
-    render() {
-      const aIndexe = this.status && this.status.chunks > 0;
-
-      this.shadowRoot.innerHTML = `
-        <style>${CSS}</style>
-        <div class="panel-container">
-          <div class="header-card">
-            <div class="title-wrap">
-              <div class="icon-box">📚</div>
-              <div>
-                <div class="title">Studio Q&R Documents (RAG)</div>
-                <div class="subtitle">Recherche sémantique locale dans vos documents indexés</div>
-              </div>
-            </div>
-            <div class="badge">Actif</div>
-          </div>
-
-          <div class="field-card">
-            <label class="label">Documents indexés</label>
-            <div class="status-line">
-              ${
-                this.status === null
-                  ? "État inconnu — le moteur d'embeddings répond-il ?"
-                  : aIndexe
-                    ? `${this.status.chunks} morceau(x), modèle « ${this.status.embed_model} »`
-                    : "Aucun document indexé pour le moment."
-              }
-            </div>
-            ${
-              this.status && this.status.sources.length > 0
-                ? `<div class="sources">${this.status.sources.map((s) => `<div class="source-item">${s}</div>`).join("")}</div>`
-                : ""
-            }
-
-            <div class="row" style="margin-top: 8px;">
-              <input class="input" id="rag-path" type="text" placeholder="Chemin du fichier à indexer (.md, .txt, .pdf converti…)" value="${this.filePath}" />
-              <button class="btn-primary" id="rag-index-btn" ${this.isIndexing || !this.filePath.trim() ? "disabled" : ""}>
-                ${this.isIndexing ? "Indexation…" : "Indexer"}
-              </button>
-            </div>
-            ${this.indexError ? `<div class="error-card">${this.indexError}</div>` : ""}
-            ${this.indexNotice ? `<div class="note-card">${this.indexNotice}</div>` : ""}
-          </div>
-
-          <div class="field-card">
-            <label class="label">Question sur vos documents</label>
-            <textarea class="textarea" id="rag-query" placeholder="Ex: Quelles sont les conditions d'annulation mentionnées dans le contrat ?">${this.query}</textarea>
-          </div>
-
-          <button class="btn-primary full" id="rag-btn" ${this.isSearching || !this.query.trim() ? "disabled" : ""}>
-            ${this.isSearching ? "Recherche sémantique en cours..." : "Poser la question aux documents"}
-          </button>
-
-          ${this.searchError ? `<div class="error-card">${this.searchError}</div>` : ""}
-
-          ${
-            this.result
-              ? `
-            <div class="field-card" style="margin-top: 4px;">
-              <label class="label">Passages retrouvés</label>
-              <div class="note-card">
-                ${this.result.note}<br><br>
-                Ce morph ne rédige pas de réponse toute faite — il retrouve les passages les
-                plus proches de la question, avec leur source, pour que vous jugiez vous-même
-                s'ils y répondent.
-              </div>
-              ${this.result.citations
-                .map(
-                  (c) => `
-                <div class="citation">
-                  <div class="citation-head"><span>${c.file_path}</span><span>score ${c.score.toFixed(2)}</span></div>
-                  <div>${c.snippet}</div>
-                </div>
-              `,
-                )
-                .join("")}
-            </div>
-          `
-              : ""
-          }
-        </div>
-      `;
-
-      const pathEl = this.shadowRoot.querySelector("#rag-path");
-      if (pathEl) {
-        pathEl.addEventListener("input", (e) => {
-          this.filePath = e.target.value;
-          const btn = this.shadowRoot.querySelector("#rag-index-btn");
-          if (btn) btn.disabled = !this.filePath.trim() || this.isIndexing;
-        });
-      }
-
-      const indexBtn = this.shadowRoot.querySelector("#rag-index-btn");
-      if (indexBtn) indexBtn.addEventListener("click", () => this.indexer());
-
-      const qEl = this.shadowRoot.querySelector("#rag-query");
-      if (qEl) {
-        qEl.addEventListener("input", (e) => {
-          this.query = e.target.value;
-          const btn = this.shadowRoot.querySelector("#rag-btn");
-          if (btn) btn.disabled = !this.query.trim() || this.isSearching;
-        });
-      }
-
-      const btn = this.shadowRoot.querySelector("#rag-btn");
-      if (btn) btn.addEventListener("click", () => this.search());
     }
   }
 
